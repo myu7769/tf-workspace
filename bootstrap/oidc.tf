@@ -180,14 +180,21 @@ data "aws_iam_policy_document" "plan" {
       "s3:ListBucket",
     ]
 
+    # Scoped to the environment state keys. The bootstrap state is not in
+    # this bucket at all, and nothing else should be, but a prefix condition
+    # means a future object in the bucket is not readable by anyone who can
+    # open a pull request.
     resources = [
       aws_s3_bucket.state.arn,
-      "${aws_s3_bucket.state.arn}/*",
+      "${aws_s3_bucket.state.arn}/envs/*",
     ]
   }
 
   # A plan takes the state lock for the duration of the refresh, so it needs
-  # write access to the lock table even though it never writes state.
+  # write access to the lock table even though it never writes state. The
+  # LeadingKeys condition restricts that to the lock items of the environment
+  # state keys, so the role cannot delete an unrelated lock and let two
+  # applies run against the same state.
   statement {
     sid    = "TakeStateLock"
     effect = "Allow"
@@ -199,6 +206,12 @@ data "aws_iam_policy_document" "plan" {
     ]
 
     resources = [aws_dynamodb_table.lock.arn]
+
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["${aws_s3_bucket.state.id}/envs/*"]
+    }
   }
 }
 
@@ -267,34 +280,167 @@ resource "aws_iam_role_policy_attachment" "apply_power_user" {
 # The stack does create IAM roles: the instance profile and the Flow Logs role.
 # Those permissions are added back scoped to the project's name prefix, so the
 # apply role can manage its own workload roles and nothing else in the account.
+# A role that may create a role and write an inline policy on it can grant
+# itself anything, then pass that role to EC2 and read the credentials off the
+# instance. Scoping the resource ARNs to the project prefix does not close
+# that: the caller controls the names. Two conditions do close it.
+#
+#   1. Every role this role creates must carry the permissions boundary below,
+#      and the boundary cannot be removed or replaced. A boundary is a ceiling:
+#      the role's effective permissions are the intersection of its policies
+#      and the boundary, so an inline policy granting "*" still yields only
+#      what the boundary allows, and the boundary allows no IAM write at all.
+#   2. iam:AttachRolePolicy is restricted to an explicit list of AWS-managed
+#      policy ARNs. Without the iam:PolicyARN condition the role could attach
+#      AdministratorAccess to a role it created.
+resource "aws_iam_policy" "workload_boundary" {
+  count = var.create_apply_role ? 1 : 0
+
+  name        = "${var.project}-workload-boundary"
+  description = "Ceiling for every workload role created by CI. Grants no IAM write and no ability to assume another role."
+  policy      = data.aws_iam_policy_document.workload_boundary[0].json
+
+  tags = {
+    Name = "${var.project}-workload-boundary"
+  }
+}
+
+data "aws_iam_policy_document" "workload_boundary" {
+  count = var.create_apply_role ? 1 : 0
+
+  # The services a workload role in this stack legitimately talks to. Read as
+  # a ceiling, not as a grant: a role still needs its own policy to do any of
+  # this.
+  statement {
+    sid    = "WorkloadServiceCeiling"
+    effect = "Allow"
+
+    actions = [
+      "cloudwatch:PutMetricData",
+      "ec2messages:*",
+      "logs:CreateLogStream",
+      "logs:DescribeLogStreams",
+      "logs:PutLogEvents",
+      "s3:GetObject",
+      "ssm:*",
+      "ssmmessages:*",
+    ]
+
+    resources = ["*"]
+  }
+
+  # Named explicitly so that the ceiling cannot be read as permitting IAM
+  # writes or lateral movement even if a future statement is added above.
+  statement {
+    sid    = "NeverIamWritesOrAssumeRole"
+    effect = "Deny"
+
+    actions = [
+      "iam:*",
+      "organizations:*",
+      "sts:AssumeRole",
+    ]
+
+    resources = ["*"]
+  }
+}
+
 data "aws_iam_policy_document" "apply_iam" {
   count = var.create_apply_role ? 1 : 0
 
+  # Creating a role, and writing policy on to it, only with the boundary
+  # attached.
   statement {
-    sid    = "ManageProjectRoles"
+    sid    = "ManageProjectRolesUnderBoundary"
+    effect = "Allow"
+
+    actions = [
+      "iam:CreateRole",
+      "iam:DeleteRolePolicy",
+      "iam:PutRolePolicy",
+      "iam:UpdateRole",
+    ]
+
+    resources = [
+      "arn:aws:iam::${local.account_id}:role/${var.project}-*",
+    ]
+
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PermissionsBoundary"
+      values   = [aws_iam_policy.workload_boundary[0].arn]
+    }
+  }
+
+  # Attaching a managed policy, only the two this stack actually uses, and
+  # only to a role that carries the boundary.
+  statement {
+    sid    = "AttachOnlyTheseManagedPolicies"
+    effect = "Allow"
+
+    actions = [
+      "iam:AttachRolePolicy",
+      "iam:DetachRolePolicy",
+    ]
+
+    resources = [
+      "arn:aws:iam::${local.account_id}:role/${var.project}-*",
+    ]
+
+    condition {
+      test     = "ArnEquals"
+      variable = "iam:PolicyARN"
+      values = [
+        "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
+        "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole",
+      ]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PermissionsBoundary"
+      values   = [aws_iam_policy.workload_boundary[0].arn]
+    }
+  }
+
+  # Operations that cannot raise privilege: deleting, tagging, and the
+  # instance profile plumbing.
+  statement {
+    sid    = "ManageProjectRoleLifecycle"
     effect = "Allow"
 
     actions = [
       "iam:AddRoleToInstanceProfile",
-      "iam:AttachRolePolicy",
       "iam:CreateInstanceProfile",
-      "iam:CreateRole",
       "iam:DeleteInstanceProfile",
       "iam:DeleteRole",
-      "iam:DeleteRolePolicy",
-      "iam:DetachRolePolicy",
-      "iam:PutRolePolicy",
       "iam:RemoveRoleFromInstanceProfile",
       "iam:TagInstanceProfile",
       "iam:TagRole",
       "iam:UntagRole",
-      "iam:UpdateRole",
     ]
 
     resources = [
       "arn:aws:iam::${local.account_id}:role/${var.project}-*",
       "arn:aws:iam::${local.account_id}:instance-profile/${var.project}-*",
     ]
+  }
+
+  # The boundary is only a ceiling for as long as it cannot be taken off, and
+  # the role must not be able to rewrite the boundary policy itself.
+  statement {
+    sid    = "NeverEscapeTheBoundary"
+    effect = "Deny"
+
+    actions = [
+      "iam:CreatePolicyVersion",
+      "iam:DeleteRolePermissionsBoundary",
+      "iam:DeletePolicy",
+      "iam:DeletePolicyVersion",
+      "iam:SetDefaultPolicyVersion",
+    ]
+
+    resources = [aws_iam_policy.workload_boundary[0].arn]
   }
 
   # Handing a role to EC2 is a privilege escalation path if unscoped: it lets
@@ -313,6 +459,7 @@ data "aws_iam_policy_document" "apply_iam" {
       values = [
         "ec2.amazonaws.com",
         "vpc-flow-logs.amazonaws.com",
+        "monitoring.rds.amazonaws.com",
       ]
     }
   }
@@ -330,7 +477,7 @@ data "aws_iam_policy_document" "apply_iam" {
 
     resources = [
       aws_s3_bucket.state.arn,
-      "${aws_s3_bucket.state.arn}/*",
+      "${aws_s3_bucket.state.arn}/envs/*",
     ]
   }
 
@@ -345,6 +492,12 @@ data "aws_iam_policy_document" "apply_iam" {
     ]
 
     resources = [aws_dynamodb_table.lock.arn]
+
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["${aws_s3_bucket.state.id}/envs/*"]
+    }
   }
 }
 

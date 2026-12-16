@@ -177,7 +177,7 @@ bootstrap bucket and lock table, which carry `prevent_destroy`.
 | --- | --- | --- | --- |
 | `validate` | every push and PR | no | `fmt -check -recursive`, `init -backend=false`, `validate` on all three root configurations, `tflint` |
 | `security` | push, PR, weekly | no | Checkov over every module and environment |
-| `plan` | pull requests | yes, OIDC | the plan for `envs/dev` and `envs/prod`, posted as one PR comment that updates in place |
+| `plan` | pull requests | yes, OIDC | the plan for `envs/dev` and `envs/prod`, summarised in one PR comment that updates in place |
 | `drift` | daily at 18:00 UTC | yes, OIDC | the deployed infrastructure still matches `main` |
 
 `validate` and `security` need no credentials at all, so they work on a fork,
@@ -202,9 +202,30 @@ policy is in [`bootstrap/oidc.tf`](bootstrap/oidc.tf), with a reference copy at
 The plan role is read-only, enumerated service by service, rather than the
 AWS-managed `ReadOnlyAccess` policy — which also grants `s3:GetObject` across
 the whole account and would let anyone who can open a pull request read every
-object in it. An apply role exists in `bootstrap/` but is off by default; turn
-it on only once the workflow that uses it is gated by an environment protection
-rule with a required reviewer.
+object in it. Its state access is scoped to the `envs/*` prefix, and its lock
+access is scoped with a `dynamodb:LeadingKeys` condition so it cannot delete an
+unrelated lock and let two applies run against the same state.
+
+An apply role exists in `bootstrap/` but is off by default. Scoping its IAM
+permissions to resource ARNs under the project prefix is **not** enough on its
+own: a role that can create a role and write an inline policy on it can grant
+itself anything, pass that role to EC2 and read the credentials off the
+instance. Two conditions close that path, and both are in
+[`bootstrap/oidc.tf`](bootstrap/oidc.tf):
+
+- every role it creates must carry the `<project>-workload-boundary`
+  permissions boundary, which it cannot remove or rewrite. A boundary is a
+  ceiling, so an inline policy granting `"*"` still yields only what the
+  boundary allows — and the boundary explicitly denies `iam:*` and
+  `sts:AssumeRole`.
+- `iam:AttachRolePolicy` is restricted by an `iam:PolicyARN` condition to the
+  two AWS-managed policies this stack actually uses. Without it the role could
+  attach `AdministratorAccess` to a role it had just created.
+
+Turn the apply role on only once the workflow that uses it is gated by an
+environment protection rule with a required reviewer, and pass
+`permissions_boundary_arn` from the bootstrap output into each environment so
+that the workload roles are created with the boundary attached.
 
 ### Drift detection, and what exit code 2 means
 
@@ -225,8 +246,13 @@ the branch changes something — so `plan.yml` captures the code and only treats
 1 as a failure. On the daily schedule the repository has not changed, so a
 non-empty plan can only mean the live infrastructure no longer matches: someone
 edited a security group in the console during an incident, or a resource was
-deleted by hand. `drift.yml` fails on 2 and opens a `drift`-labelled issue with
-the plan attached.
+deleted by hand. `drift.yml` fails on 2 and opens a `drift`-labelled issue.
+
+Neither the drift issue nor the pull request comment contains the plan body.
+Both are world-readable on a public repository, and a plan names subnet CIDRs,
+security group IDs, ARNs and the account ID. The PR comment carries the
+add/change/destroy counts and the list of affected resource *addresses*; the
+full plan stays in the job log, which is access-controlled.
 
 `-refresh-only` is deliberately not used: it reports changed attributes but not
 a resource that was deleted outright.
@@ -254,7 +280,7 @@ Current result, run locally against this tree:
 
 ```
 terraform scan results:
-Passed checks: 219, Failed checks: 0, Skipped checks: 33
+Passed checks: 220, Failed checks: 0, Skipped checks: 33
 ```
 
 ## What still blocks a first apply
@@ -281,7 +307,11 @@ Nothing in this repository has touched an AWS account. In order:
    for a demo and not for production.
 6. **A service quota check**, if the account is brand new: the default EIP
    quota is 5 per region and `envs/prod` wants 2 for its NAT Gateways.
-7. **`apply` is still a human command.** There is no apply workflow, on purpose.
+7. **`permissions_boundary_arn`**, but only if CI is going to apply. A human
+   applying with administrator credentials does not need it. The CI apply role
+   can only create roles that carry the boundary, so leaving it null and
+   enabling the apply role would fail with an `AccessDenied` on `iam:CreateRole`.
+8. **`apply` is still a human command.** There is no apply workflow, on purpose.
    The apply role in `bootstrap/` is off by default and should stay off until an
    environment protection rule with a required reviewer gates it.
 

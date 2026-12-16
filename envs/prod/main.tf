@@ -18,7 +18,8 @@ module "network" {
   private_subnet_cidrs  = var.private_subnet_cidrs
   database_subnet_cidrs = var.database_subnet_cidrs
 
-  enable_nat_gateway = true
+  enable_nat_gateway       = true
+  permissions_boundary_arn = var.permissions_boundary_arn
 
   # One NAT Gateway per AZ: roughly USD 0.118 per hour for two in
   # ap-northeast-2 instead of USD 0.059, before data processing. What the
@@ -65,6 +66,8 @@ module "compute" {
   alb_security_group_id = module.alb.security_group_id
   target_group_arn      = module.alb.target_group_arn
 
+  permissions_boundary_arn = var.permissions_boundary_arn
+
   min_size         = var.min_size
   max_size         = var.max_size
   desired_capacity = var.desired_capacity
@@ -83,6 +86,8 @@ module "database" {
 
   app_security_group_id = module.compute.security_group_id
   instance_class        = var.db_instance_class
+
+  permissions_boundary_arn = var.permissions_boundary_arn
 
   # A synchronous standby in a second AZ. Doubles the instance cost and turns
   # an AZ failure from an outage into a failover of a minute or two.
@@ -109,4 +114,16 @@ module "database" {
   # deliberately left off: it is high volume and only earns its cost once there
   # is a compliance requirement naming it.
   enabled_cloudwatch_logs_exports = ["error", "slowquery"]
+}
+
+# Production has no business serving plain HTTP. certificate_arn still has a
+# null default, because the account this repository targets does not exist yet
+# and a required variable would stop `terraform validate` in CI from running at
+# all. A check block is the middle ground: the plan succeeds, and it says so
+# every single time.
+check "https_listener_is_configured" {
+  assert {
+    condition     = var.certificate_arn != null
+    error_message = "envs/prod has no certificate_arn, so the load balancer serves plain HTTP on port 80. Set certificate_arn to an ACM certificate before this is applied for anything real. See the README, 'What still blocks a first apply'."
+  }
 }

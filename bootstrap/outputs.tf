@@ -39,6 +39,11 @@ output "backend_hcl" {
   EOT
 }
 
+output "workload_permissions_boundary_arn" {
+  description = "ARN of the permissions boundary every workload role must carry. Pass it to each environment as permissions_boundary_arn when CI is the one applying. null unless create_apply_role is true."
+  value       = try(aws_iam_policy.workload_boundary[0].arn, null)
+}
+
 output "github_repository_variables" {
   description = "The three repository variables GitHub Actions needs. Set them under Settings > Secrets and variables > Actions > Variables."
   value = {

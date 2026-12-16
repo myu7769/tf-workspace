@@ -121,6 +121,14 @@ jobs:
             echo "change=${chg}"
             echo "destroy=${del}"
           } >> "$GITHUB_OUTPUT"
+
+          # Resource addresses and the action on each, with no attribute
+          # values. This is what gets posted publicly; the full plan, which
+          # names CIDRs, ARNs and the account ID, stays in the job log.
+          jq -r '.resource_changes[]?
+                 | select(.change.actions != ["no-op"])
+                 | "\(.change.actions | join("+"))  \(.address)"' \
+            tfplan.json | sort > changes.txt
           {
             echo "### Plan for \`${{ matrix.root }}\`"
             echo
@@ -133,6 +141,7 @@ jobs:
         env:
           ROOT: ${{ matrix.root }}
           EXITCODE: ${{ steps.plan.outputs.exitcode }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           ADD: ${{ steps.summary.outputs.add }}
           CHANGE: ${{ steps.summary.outputs.change }}
           DESTROY: ${{ steps.summary.outputs.destroy }}
@@ -142,14 +151,21 @@ jobs:
             const root = process.env.ROOT;
             const marker = `<!-- terraform-plan:${root} -->`;
 
-            // A pull request that is pushed to ten times should not carry ten
-            // plan comments. The marker identifies this job's own comment so
-            // it can be updated in place.
-            let body = fs.readFileSync(`${root}/plan.txt`, 'utf8');
-            const limit = 60000;
-            if (body.length > limit) {
-              body = `_Output truncated. Full plan is in the job log._\n\n` +
-                     body.slice(body.length - limit);
+            // The summary is resource addresses and actions only. The full
+            // plan body stays in the job log: a pull request comment on a
+            // public repository is world-readable, and a plan names subnet
+            // CIDRs, security group IDs, ARNs and the account ID.
+            let changes = '';
+            try {
+              changes = fs.readFileSync(`${root}/changes.txt`, 'utf8').trim();
+            } catch {
+              changes = '';
+            }
+            const limit = 50000;
+            let truncated = false;
+            if (changes.length > limit) {
+              changes = changes.slice(0, limit);
+              truncated = true;
             }
 
             const verdict = process.env.EXITCODE === '0'
@@ -162,14 +178,24 @@ jobs:
               '',
               verdict,
               '',
-              '<details><summary>Plan output</summary>',
-              '',
-              '```terraform',
-              body,
-              '```',
-              '',
-              '</details>',
-            ].join('\n');
+              `[Full plan in the job log](${process.env.RUN_URL})`,
+            ];
+
+            if (changes) {
+              comment.push(
+                '',
+                '<details><summary>Resources affected</summary>',
+                '',
+                '```',
+                changes,
+                truncated ? '… truncated, see the job log' : '',
+                '```',
+                '',
+                '</details>',
+              );
+            }
+
+            const body = comment.join('\n');
 
             const { owner, repo } = context.repo;
             const issue_number = context.issue.number;
@@ -182,11 +208,11 @@ jobs:
 
             if (mine) {
               await github.rest.issues.updateComment({
-                owner, repo, comment_id: mine.id, body: comment,
+                owner, repo, comment_id: mine.id, body,
               });
             } else {
               await github.rest.issues.createComment({
-                owner, repo, issue_number, body: comment,
+                owner, repo, issue_number, body,
               });
             }
 
@@ -195,4 +221,4 @@ jobs:
       - name: Remove the plan file
         if: always()
         working-directory: ${{ matrix.root }}
-        run: rm -f tfplan tfplan.json
+        run: rm -f tfplan tfplan.json plan.txt changes.txt

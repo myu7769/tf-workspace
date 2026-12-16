@@ -19,7 +19,8 @@ module "network" {
   private_subnet_cidrs  = var.private_subnet_cidrs
   database_subnet_cidrs = var.database_subnet_cidrs
 
-  enable_nat_gateway = true
+  enable_nat_gateway       = true
+  permissions_boundary_arn = var.permissions_boundary_arn
 
   # One NAT Gateway for the whole VPC. Two cost about USD 0.118 per hour before
   # any data processing; one halves that. The price is that losing AZ a takes
@@ -60,6 +61,8 @@ module "compute" {
   alb_security_group_id = module.alb.security_group_id
   target_group_arn      = module.alb.target_group_arn
 
+  permissions_boundary_arn = var.permissions_boundary_arn
+
   min_size         = 1
   max_size         = 2
   desired_capacity = var.desired_capacity
@@ -74,6 +77,8 @@ module "database" {
 
   app_security_group_id = module.compute.security_group_id
   instance_class        = var.db_instance_class
+
+  permissions_boundary_arn = var.permissions_boundary_arn
 
   # Single AZ: a standby doubles the instance cost and dev does not need to
   # survive an AZ failure.

@@ -75,3 +75,9 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "permissions_boundary_arn" {
+  description = "IAM permissions boundary applied to every role this module creates. null means no boundary. Required when the role running Terraform is the CI apply role, whose IAM grant only permits creating roles that carry the boundary."
+  type        = string
+  default     = null
+}

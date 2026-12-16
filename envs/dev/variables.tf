@@ -81,3 +81,9 @@ variable "desired_capacity" {
   type        = number
   default     = 1
 }
+
+variable "permissions_boundary_arn" {
+  description = "IAM permissions boundary for the workload roles this environment creates. Take it from the bootstrap output of the same name. Required when CI applies with the apply role; optional when a human applies with administrator credentials."
+  type        = string
+  default     = null
+}
