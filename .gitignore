@@ -1,0 +1,22 @@
+# Terraform state: contains AWS account and resource identifiers in cleartext
+*.tfstate
+*.tfstate.*
+terraform.tfstate.d/
+
+# Provider plugin cache
+.terraform/
+
+# Variable files may hold secrets
+*.tfvars
+*.tfvars.json
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Logs
+crash.log
+crash.*.log
+
+# OS
+.DS_Store
