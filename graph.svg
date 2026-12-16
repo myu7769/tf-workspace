@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 700" width="960" height="700" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>AWS three-tier VPC: request path and security group chain</title>
+  <desc>Internet reaches an Application Load Balancer in the public subnets on ports 80 and 443. The load balancer reaches EC2 instances in the private subnets on the application port only. Those instances reach an RDS instance in the database subnets on the database port only. Each hop is allowed by a security group that references the previous tier's security group rather than a CIDR block.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#44546a"/>
+    </marker>
+    <marker id="arrowDim" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#8a94a6"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="700" fill="#ffffff"/>
+
+  <!-- internet -->
+  <rect x="330" y="20" width="300" height="46" rx="23" fill="#eef1f6" stroke="#44546a" stroke-width="1.5"/>
+  <text x="480" y="49" text-anchor="middle" font-size="16" fill="#1b2430">Internet</text>
+
+  <!-- vpc -->
+  <rect x="40" y="96" width="880" height="516" rx="10" fill="none" stroke="#2d6cdf" stroke-width="2"/>
+  <text x="58" y="122" font-size="14" font-weight="600" fill="#2d6cdf">VPC  10.10.0.0/16  (dev)   ·   10.20.0.0/16  (prod)   ·   ap-northeast-2</text>
+
+  <text x="760" y="122" font-size="12" fill="#6b7686">AZ a</text>
+  <text x="862" y="122" font-size="12" fill="#6b7686">AZ c</text>
+  <line x1="745" y1="128" x2="745" y2="596" stroke="#dfe4ec" stroke-width="1" stroke-dasharray="4 4"/>
+  <line x1="847" y1="128" x2="847" y2="596" stroke="#dfe4ec" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <!-- public tier -->
+  <rect x="64" y="138" width="832" height="134" rx="8" fill="#f3f8f1" stroke="#4f8a3d" stroke-width="1.5"/>
+  <text x="80" y="160" font-size="13" font-weight="600" fill="#3c6b2e">Public subnets  ·  /24 per AZ  ·  default route to the Internet Gateway</text>
+
+  <rect x="96" y="176" width="300" height="76" rx="6" fill="#ffffff" stroke="#44546a" stroke-width="1.5"/>
+  <text x="246" y="203" text-anchor="middle" font-size="15" fill="#1b2430">Application Load Balancer</text>
+  <text x="246" y="226" text-anchor="middle" font-size="12" fill="#6b7686">sg-alb  ·  ingress 80 and 443 from 0.0.0.0/0</text>
+  <text x="246" y="243" text-anchor="middle" font-size="12" fill="#6b7686">the only public ingress in the stack</text>
+
+  <rect x="448" y="176" width="190" height="76" rx="6" fill="#ffffff" stroke="#8a94a6" stroke-width="1.5"/>
+  <text x="543" y="203" text-anchor="middle" font-size="14" fill="#1b2430">NAT Gateway</text>
+  <text x="543" y="224" text-anchor="middle" font-size="12" fill="#6b7686">dev: 1 shared</text>
+  <text x="543" y="241" text-anchor="middle" font-size="12" fill="#6b7686">prod: 1 per AZ</text>
+
+  <rect x="672" y="176" width="200" height="76" rx="6" fill="#ffffff" stroke="#8a94a6" stroke-width="1.5"/>
+  <text x="772" y="203" text-anchor="middle" font-size="14" fill="#1b2430">Internet Gateway</text>
+  <text x="772" y="228" text-anchor="middle" font-size="12" fill="#6b7686">one per VPC</text>
+
+  <!-- private tier -->
+  <rect x="64" y="300" width="832" height="128" rx="8" fill="#f6f4fb" stroke="#6b4fa0" stroke-width="1.5"/>
+  <text x="80" y="322" font-size="13" font-weight="600" fill="#573f86">Private subnets  ·  /24 per AZ  ·  default route to the NAT Gateway</text>
+
+  <rect x="96" y="338" width="300" height="74" rx="6" fill="#ffffff" stroke="#44546a" stroke-width="1.5"/>
+  <text x="246" y="364" text-anchor="middle" font-size="15" fill="#1b2430">EC2 in an Auto Scaling group</text>
+  <text x="246" y="386" text-anchor="middle" font-size="12" fill="#6b7686">t4g.micro  ·  no public IP  ·  no SSH key</text>
+  <text x="246" y="403" text-anchor="middle" font-size="12" fill="#6b7686">sg-app  ·  ingress app port from sg-alb only</text>
+
+  <rect x="448" y="338" width="424" height="74" rx="6" fill="#ffffff" stroke="#8a94a6" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="660" y="364" text-anchor="middle" font-size="13" fill="#6b7686">Operator access is SSM Session Manager, not a bastion host.</text>
+  <text x="660" y="386" text-anchor="middle" font-size="13" fill="#6b7686">Egress 443 only, for AWS APIs and package mirrors.</text>
+  <text x="660" y="403" text-anchor="middle" font-size="13" fill="#6b7686">There is no inbound rule for port 22 anywhere in the stack.</text>
+
+  <!-- database tier -->
+  <rect x="64" y="456" width="832" height="128" rx="8" fill="#fdf5f2" stroke="#b05a33" stroke-width="1.5"/>
+  <text x="80" y="478" font-size="13" font-weight="600" fill="#8f4525">Database subnets  ·  /24 per AZ  ·  no default route at all</text>
+
+  <rect x="96" y="494" width="300" height="74" rx="6" fill="#ffffff" stroke="#44546a" stroke-width="1.5"/>
+  <text x="246" y="520" text-anchor="middle" font-size="15" fill="#1b2430">RDS  db.t4g.micro</text>
+  <text x="246" y="542" text-anchor="middle" font-size="12" fill="#6b7686">dev: single AZ  ·  prod: Multi-AZ standby</text>
+  <text x="246" y="559" text-anchor="middle" font-size="12" fill="#6b7686">sg-db  ·  ingress db port from sg-app only, no egress</text>
+
+  <rect x="448" y="494" width="424" height="74" rx="6" fill="#ffffff" stroke="#8a94a6" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="660" y="520" text-anchor="middle" font-size="13" fill="#6b7686">The master password is generated and rotated by Secrets Manager.</text>
+  <text x="660" y="542" text-anchor="middle" font-size="13" fill="#6b7686">Terraform never sees it, so it is not in the state file.</text>
+  <text x="660" y="559" text-anchor="middle" font-size="13" fill="#6b7686">Storage is encrypted and the instance is not publicly accessible.</text>
+
+  <!-- request path -->
+  <line x1="246" y1="66" x2="246" y2="174" stroke="#44546a" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="258" y="112" font-size="12" fill="#44546a">443 / 80</text>
+
+  <line x1="246" y1="252" x2="246" y2="336" stroke="#44546a" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="258" y="298" font-size="12" fill="#44546a">app port only, from sg-alb</text>
+
+  <line x1="246" y1="412" x2="246" y2="492" stroke="#44546a" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="258" y="458" font-size="12" fill="#44546a">db port only, from sg-app</text>
+
+  <!-- egress path -->
+  <path d="M 396 375 L 543 375 L 543 254" fill="none" stroke="#8a94a6" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrowDim)"/>
+  <text x="408" y="368" font-size="11" fill="#8a94a6">egress 443</text>
+  <line x1="638" y1="214" x2="670" y2="214" stroke="#8a94a6" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrowDim)"/>
+
+  <!-- footer -->
+  <text x="58" y="648" font-size="12" fill="#6b7686">Every hop above is allowed by a rule that references the previous tier's security group ID. The only rule in the stack written against a CIDR block is the</text>
+  <text x="58" y="666" font-size="12" fill="#6b7686">load balancer's public ingress on 80 and 443, plus the instances' outbound 443. Nothing else accepts traffic from 0.0.0.0/0.</text>
+  <text x="58" y="688" font-size="12" fill="#8a94a6">Solid arrows are the request path. Dashed arrows are outbound traffic. Run `make graph` to regenerate the Terraform dependency graph at docs/terraform-graph.svg.</text>
+</svg>

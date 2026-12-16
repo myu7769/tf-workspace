@@ -1,0 +1,66 @@
+# Static security scanning.
+#
+# A separate job from validate on purpose: a finding here is a judgement call
+# that a human reads, while a validate failure is always a defect. Keeping them
+# apart means a reviewer can see at a glance which kind of problem a red check
+# represents.
+
+name: security
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  schedule:
+    # Weekly, so that a rule added to Checkov after this code was merged still
+    # gets a chance to flag it.
+    - cron: "0 19 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checkov:
+    name: checkov
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Checkov reads the HCL directly, so it needs no credentials, no init and
+      # no state. It runs on a fork's pull request exactly as it runs on main.
+      #
+      # Findings that are deliberate carry an inline `checkov:skip=<id>:
+      # <reason>` comment next to the resource. There is no blanket skip list
+      # in this workflow: a suppression has to be written where the decision
+      # was made, where a reviewer reads it.
+      - name: Run Checkov
+        id: checkov
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: .
+          framework: terraform
+          quiet: true
+          output_format: cli,sarif
+          output_file_path: console,results.sarif
+          # Fail the job on a finding. soft_fail would make this a decorative
+          # check that nobody acts on.
+          soft_fail: false
+
+      # SARIF upload needs GitHub Advanced Security on a private repository.
+      # continue-on-error keeps the scan result itself authoritative: the job
+      # has already passed or failed on the Checkov exit code above, and losing
+      # the code-scanning view does not change that.
+      - name: Upload the SARIF report
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: results.sarif
+          category: checkov

@@ -1,0 +1,104 @@
+# Static checks that need no AWS credentials at all.
+#
+# Everything here runs with `-backend=false`, so it works on a fork, on a
+# branch, and in an account that does not exist yet. This is the job that must
+# stay green: it is the one a reviewer looks at first.
+
+name: validate
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: "1.13.0"
+  # Terraform writes a progress bar and colour codes that are noise in a log.
+  TF_IN_AUTOMATION: "true"
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fmt:
+    name: terraform fmt
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      # -check fails instead of rewriting, -recursive walks modules/ and envs/,
+      # -diff prints what would change so the fix is obvious from the log.
+      - name: terraform fmt -check -recursive
+        run: terraform fmt -check -recursive -diff
+
+  validate:
+    name: terraform validate (${{ matrix.root }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      # Every root configuration is reported separately, and one broken root
+      # does not hide the state of the others.
+      fail-fast: false
+      matrix:
+        root:
+          - bootstrap
+          - envs/dev
+          - envs/prod
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      # -backend=false skips backend initialisation entirely. Without it this
+      # job would need credentials and an existing state bucket just to check
+      # that the HCL parses.
+      - name: terraform init -backend=false
+        working-directory: ${{ matrix.root }}
+        run: terraform init -backend=false -input=false
+
+      - name: terraform validate
+        working-directory: ${{ matrix.root }}
+        run: terraform validate -no-color
+
+  tflint:
+    name: tflint
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: latest
+
+      # TFLINT_CONFIG_FILE is an absolute path because --recursive resolves a
+      # relative --config against each directory it descends into, which would
+      # mean one .tflint.hcl per module.
+      - name: tflint --init
+        run: tflint --init
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TFLINT_CONFIG_FILE: ${{ github.workspace }}/.tflint.hcl
+
+      # terraform validate checks that the configuration is well formed.
+      # tflint checks that it is sensible: deprecated syntax, invalid instance
+      # types, unused declarations.
+      - name: tflint --recursive
+        run: tflint --recursive --format compact --minimum-failure-severity=error
+        env:
+          TFLINT_CONFIG_FILE: ${{ github.workspace }}/.tflint.hcl

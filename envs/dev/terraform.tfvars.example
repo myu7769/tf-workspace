@@ -1,0 +1,25 @@
+# Copy to terraform.tfvars and edit. terraform.tfvars is gitignored: it names
+# real CIDRs, real certificate ARNs and sometimes a home IP address.
+
+region      = "ap-northeast-2"
+project     = "tier3"
+environment = "dev"
+
+vpc_cidr              = "10.10.0.0/16"
+azs                   = ["ap-northeast-2a", "ap-northeast-2c"]
+public_subnet_cidrs   = ["10.10.0.0/24", "10.10.1.0/24"]
+private_subnet_cidrs  = ["10.10.10.0/24", "10.10.11.0/24"]
+database_subnet_cidrs = ["10.10.20.0/24", "10.10.21.0/24"]
+
+app_port          = 8080
+instance_type     = "t4g.micro"
+db_instance_class = "db.t4g.micro"
+desired_capacity  = 1
+
+# Strongly recommended for a demo: replace with "<your.ip>/32" so the only
+# 0.0.0.0/0 ingress in the stack stops being 0.0.0.0/0.
+alb_ingress_cidr_blocks = ["0.0.0.0/0"]
+
+# Set to an ACM certificate ARN to turn on the HTTPS listener and make port 80
+# a redirect. Leave null for a demo without a domain.
+# certificate_arn = "arn:aws:acm:ap-northeast-2:123456789012:certificate/..."

@@ -1,0 +1,38 @@
+{
+  "_comment": [
+    "Reference copy of the trust policy that bootstrap/oidc.tf generates for the",
+    "plan role. It is checked in so the policy can be read and reviewed without",
+    "running Terraform, and so a reviewer can see the two conditions that are the",
+    "entire authorisation boundary. The file is documentation: Terraform builds",
+    "the live policy from aws_iam_policy_document, so edit the HCL, not this.",
+    "Replace <account-id> with the AWS account ID.",
+    "",
+    "aud pins the token's audience to sts.amazonaws.com. Without it the role",
+    "accepts tokens minted for any audience.",
+    "",
+    "sub pins the exact repository and the exact event. Without it, or with a",
+    "StringLike wildcard in place of StringEquals, any repository on GitHub can",
+    "assume this role. The two values allowed are pull requests in this",
+    "repository (the plan job) and the main branch (the scheduled drift job)."
+  ],
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "GitHubActionsOIDC",
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::<account-id>:oidc-provider/token.actions.githubusercontent.com"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub": [
+            "repo:myu7769/tf-workspace:pull_request",
+            "repo:myu7769/tf-workspace:ref:refs/heads/main"
+          ]
+        }
+      }
+    }
+  ]
+}
