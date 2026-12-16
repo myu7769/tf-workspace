@@ -396,14 +396,26 @@ data "aws_iam_policy_document" "workload_boundary" {
     resources = ["*"]
   }
 
-  # Reading configuration and the database credential. Scoped by path, so a
-  # workload role cannot read another workload's parameters or secrets.
+  # Reading configuration parameters under the project's own path, and the
+  # public AMI parameters.
+  #
+  # secretsmanager:GetSecretValue is deliberately absent. Allowing it on
+  # secret:rds!* would be account-wide: one boundary is shared by dev and prod,
+  # so a dev workload role granted "*" by its own policy could read the
+  # production database credential. Nothing in this stack reads a secret today.
+  # When an application needs the credential, the right move is one boundary
+  # per environment with that environment's master_user_secret_arn named
+  # explicitly, not a pattern that matches every RDS-managed secret in the
+  # account.
+  #
+  # The parameter path has the same shape of problem at a lower severity:
+  # /${var.project}/* spans both environments. It holds configuration rather
+  # than credentials, and narrowing it has the same fix.
   statement {
     sid    = "ReadOwnConfiguration"
     effect = "Allow"
 
     actions = [
-      "secretsmanager:GetSecretValue",
       "ssm:GetParameter",
       "ssm:GetParameters",
       "ssm:GetParametersByPath",
@@ -412,8 +424,18 @@ data "aws_iam_policy_document" "workload_boundary" {
     resources = [
       "arn:aws:ssm:*:${local.account_id}:parameter/${var.project}/*",
       "arn:aws:ssm:*::parameter/aws/service/ami-*",
-      "arn:aws:secretsmanager:*:${local.account_id}:secret:rds!*",
     ]
+  }
+
+  # And denied outright, so that adding an Allow above cannot quietly reopen
+  # the cross-environment path.
+  statement {
+    sid    = "NeverReadSecretsUnderASharedBoundary"
+    effect = "Deny"
+
+    actions = ["secretsmanager:GetSecretValue"]
+
+    resources = ["*"]
   }
 
   # Named explicitly rather than left to the absence of an Allow. A boundary is

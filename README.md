@@ -221,7 +221,12 @@ instance. Two conditions close that path, and both are in
   own parameter path — and it explicitly denies `iam:*`, `sts:AssumeRole`,
   `ssm:SendCommand`, `ssm:StartSession` and any read of the state bucket. The
   denies matter: `ssm:*` in a ceiling would let one compromised instance run a
-  command on every other managed instance in the account.
+  command on every other managed instance in the account. The same reasoning
+  keeps `secretsmanager:GetSecretValue` out of the ceiling and explicitly
+  denied — one boundary is shared by both environments, so a pattern matching
+  every RDS-managed secret would put the production database credential inside
+  dev's ceiling. When an application does need the credential, the fix is one
+  boundary per environment naming that environment's `master_user_secret_arn`.
 - `iam:AttachRolePolicy` is restricted by an `iam:PolicyARN` condition to the
   two AWS-managed policies this stack actually uses. Without it the role could
   attach `AdministratorAccess` to a role it had just created.

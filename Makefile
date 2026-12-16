@@ -72,7 +72,8 @@ graph: ## Regenerate the Terraform dependency graph (needs graphviz)
 	@echo "architecture diagram and is not generated from the code."
 
 scan: ## Run Checkov exactly as CI does
-	checkov --directory . --framework terraform --quiet --compact
+	checkov --directory . --framework terraform --quiet --compact \
+		--output cli --output sarif --output-file-path console,results.sarif
 
 bootstrap-init: ## Initialise the bootstrap configuration, which uses local state
 	$(TF) -chdir=bootstrap init -input=false

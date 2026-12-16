@@ -21,6 +21,13 @@ permissions:
   contents: read
   security-events: write
 
+env:
+  # Pinned, so that CI and a laptop report the same findings and a new rule
+  # arrives as a deliberate version bump rather than as a red check on an
+  # unrelated pull request. Dependabot does not track this, so the weekly
+  # schedule above is what catches a stale pin.
+  CHECKOV_VERSION: "3.4.15"
+
 concurrency:
   group: security-${{ github.ref }}
   cancel-in-progress: true
@@ -33,29 +40,32 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Checkov is installed from PyPI at a pinned version rather than run
+      # through a third-party action. The action's own tag is a mutable ref
+      # into someone else's repository, and it executes in a job that holds
+      # security-events: write. A pip install is one fewer party to trust, and
+      # it means `make scan` on a laptop runs exactly what CI runs.
+      - name: Install Checkov
+        run: pip install --disable-pip-version-check "checkov==${CHECKOV_VERSION}"
+
       # Checkov reads the HCL directly, so it needs no credentials, no init and
       # no state. It runs on a fork's pull request exactly as it runs on main.
       #
       # Findings that are deliberate carry an inline `checkov:skip=<id>:
       # <reason>` comment next to the resource. There is no blanket skip list
-      # in this workflow: a suppression has to be written where the decision
-      # was made, where a reviewer reads it.
-      # Pinned to a commit SHA, not @master. A mutable ref means whatever that
-      # branch points at on the day the workflow runs executes inside a job
-      # that holds security-events: write. Dependabot's github-actions
-      # ecosystem updates the pin as a reviewable pull request.
+      # here: a suppression has to be written where the decision was made,
+      # where a reviewer reads it.
+      #
+      # The step fails on a finding. Soft-failing would make this a decorative
+      # check that nobody acts on.
       - name: Run Checkov
-        id: checkov
-        uses: bridgecrewio/checkov-action@99bb2caf247dfd9f03cf984373bc6043d4e32ebf # v12.1347.0
-        with:
-          directory: .
-          framework: terraform
-          quiet: true
-          output_format: cli,sarif
-          output_file_path: console,results.sarif
-          # Fail the job on a finding. soft_fail would make this a decorative
-          # check that nobody acts on.
-          soft_fail: false
+        run: |
+          checkov --directory . --framework terraform --quiet --compact \
+            --output cli --output sarif --output-file-path console,results.sarif
 
       # SARIF upload needs GitHub Advanced Security on a private repository.
       # continue-on-error keeps the scan result itself authoritative: the job
