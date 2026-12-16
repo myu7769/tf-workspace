@@ -45,7 +45,7 @@ jobs:
           - envs/prod
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Check that the OIDC role is configured
         run: |
@@ -129,7 +129,7 @@ jobs:
 
       - name: Comment the plan on the pull request
         if: github.event_name == 'pull_request'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         env:
           ROOT: ${{ matrix.root }}
           EXITCODE: ${{ steps.plan.outputs.exitcode }}

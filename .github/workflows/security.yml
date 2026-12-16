@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Checkov reads the HCL directly, so it needs no credentials, no init and
       # no state. It runs on a fork's pull request exactly as it runs on main.
