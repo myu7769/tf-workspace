@@ -6,11 +6,50 @@ repository is actually about is the operational side of it: remote state with
 locking, keyless CI authentication, daily drift detection, static security
 scanning, and a cost story for every resource that costs money.
 
-**Status: nothing has been applied.** The target AWS account does not exist
-yet. `fmt`, `validate` and `checkov` have been run and pass; see
+## Status: not applied
+
+**No environment in this repository has been applied. No AWS resource has been
+created from this code.** The target account does not exist yet, so neither
+`envs/dev` nor `envs/prod` nor `bootstrap/` has ever run `terraform apply`.
+
+What has actually been run, and passes:
+
+| Check | Where | Result |
+| --- | --- | --- |
+| `terraform fmt -check -recursive` | locally and in CI | passes |
+| `terraform init -backend=false` + `terraform validate` | all three root configurations, locally and in CI | passes |
+| `tflint --recursive` | CI | passes |
+| `checkov` 3.4.15 | locally and in CI | 220 passed, 0 failed, 33 skipped |
+
+Passing static checks is not the same claim as "this works". Everything that
+only shows up at apply time — name-length limits, service quotas, timing
+between dependent resources, instance-type availability in the region — is
+still unverified. `envs/prod` in particular has never been applied and is not
+intended to be: see the [cost table](#the-cost-of-one-demo-session).
+
+The `plan` and `drift` workflows fail until the account exists and the three
+repository variables are set. That is expected and the failure is an explicit
+guard step, not a credentials exception. The full list is under
 [what still blocks a first apply](#what-still-blocks-a-first-apply).
 
 ![Architecture](graph.svg)
+
+## Run order
+
+The order matters and is the first thing that trips people up: the S3 backend
+cannot be initialised before the bucket that holds the state exists.
+
+1. `bootstrap/` — on **local state**, from a shell with administrator
+   credentials. Creates the state bucket, the lock table, the GitHub OIDC
+   provider and the read-only CI role.
+2. Repository variables — `AWS_PLAN_ROLE_ARN`, `TF_STATE_BUCKET`,
+   `TF_LOCK_TABLE`, from `terraform output github_repository_variables`.
+3. `envs/<env>/backend.hcl` — copied from `backend.hcl.example` and filled in.
+   Not committed: it names a real bucket in a real account.
+4. `terraform init -backend-config=backend.hcl`, then `plan`, then `apply`.
+5. `make destroy ENV=dev` — see [turning it off](#turning-it-off).
+
+Commands for each step are in [bootstrap, then apply](#bootstrap-then-apply).
 
 ## Layout
 
