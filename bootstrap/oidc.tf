@@ -289,7 +289,9 @@ resource "aws_iam_role_policy_attachment" "apply_power_user" {
 #      and the boundary cannot be removed or replaced. A boundary is a ceiling:
 #      the role's effective permissions are the intersection of its policies
 #      and the boundary, so an inline policy granting "*" still yields only
-#      what the boundary allows, and the boundary allows no IAM write at all.
+#      what the boundary allows. The boundary allows no IAM write, no
+#      sts:AssumeRole, no ssm:SendCommand or ssm:StartSession against another
+#      instance, and no read of the Terraform state bucket.
 #   2. iam:AttachRolePolicy is restricted to an explicit list of AWS-managed
 #      policy ARNs. Without the iam:PolicyARN condition the role could attach
 #      AdministratorAccess to a role it created.
@@ -308,40 +310,151 @@ resource "aws_iam_policy" "workload_boundary" {
 data "aws_iam_policy_document" "workload_boundary" {
   count = var.create_apply_role ? 1 : 0
 
-  # The services a workload role in this stack legitimately talks to. Read as
-  # a ceiling, not as a grant: a role still needs its own policy to do any of
-  # this.
+  # The agent channel. ssmmessages and ec2messages are the two endpoints SSM
+  # Session Manager and Run Command use to talk to the agent; without them
+  # Session Manager does not work and this stack has no other way in.
   statement {
-    sid    = "WorkloadServiceCeiling"
+    sid    = "SsmAgentChannel"
     effect = "Allow"
 
     actions = [
-      "cloudwatch:PutMetricData",
-      "ec2messages:*",
-      "logs:CreateLogStream",
-      "logs:DescribeLogStreams",
-      "logs:PutLogEvents",
-      "s3:GetObject",
-      "ssm:*",
-      "ssmmessages:*",
+      "ec2messages:AcknowledgeMessage",
+      "ec2messages:DeleteMessage",
+      "ec2messages:FailMessage",
+      "ec2messages:GetEndpoint",
+      "ec2messages:GetMessages",
+      "ec2messages:SendReply",
+      "ssmmessages:CreateControlChannel",
+      "ssmmessages:CreateDataChannel",
+      "ssmmessages:OpenControlChannel",
+      "ssmmessages:OpenDataChannel",
     ]
 
     resources = ["*"]
   }
 
-  # Named explicitly so that the ceiling cannot be read as permitting IAM
-  # writes or lateral movement even if a future statement is added above.
+  # The SSM actions the agent itself calls, enumerated rather than ssm:*.
+  # ssm:* would let a workload role under this ceiling call ssm:SendCommand
+  # and run a command on every other managed instance in the account, which
+  # turns one compromised instance into all of them.
   statement {
-    sid    = "NeverIamWritesOrAssumeRole"
+    sid    = "SsmAgentApi"
+    effect = "Allow"
+
+    actions = [
+      "ssm:DescribeAssociation",
+      "ssm:DescribeDocument",
+      "ssm:GetDeployablePatchSnapshotForInstance",
+      "ssm:GetDocument",
+      "ssm:GetManifest",
+      "ssm:ListAssociations",
+      "ssm:ListInstanceAssociations",
+      "ssm:PutComplianceItems",
+      "ssm:PutConfigurePackageResult",
+      "ssm:PutInventory",
+      "ssm:UpdateAssociationStatus",
+      "ssm:UpdateInstanceAssociationStatus",
+      "ssm:UpdateInstanceInformation",
+    ]
+
+    resources = ["*"]
+  }
+
+  # AmazonSSMManagedInstanceCore, which the instance role attaches, reads the
+  # agent's own updates and the patch baseline snapshots out of AWS-owned
+  # buckets. A ceiling with no S3 allow at all would break SSM agent updates
+  # and Patch Manager, so these specific bucket name patterns are permitted.
+  # There is deliberately no general s3:GetObject: an application bucket is
+  # granted by the role's own policy, not by this ceiling.
+  statement {
+    sid    = "SsmAgentOwnedBuckets"
+    effect = "Allow"
+
+    actions = ["s3:GetObject"]
+
+    resources = [
+      "arn:aws:s3:::amazon-ssm-*/*",
+      "arn:aws:s3:::amazon-ssm-packages-*/*",
+      "arn:aws:s3:::aws-ssm-*/*",
+      "arn:aws:s3:::aws-ssm-document-attachments-*/*",
+      "arn:aws:s3:::aws-windows-downloads-*/*",
+      "arn:aws:s3:::patch-baseline-snapshot-*/*",
+    ]
+  }
+
+  statement {
+    sid    = "WorkloadTelemetry"
+    effect = "Allow"
+
+    actions = [
+      "cloudwatch:PutMetricData",
+      "logs:CreateLogStream",
+      "logs:DescribeLogStreams",
+      "logs:PutLogEvents",
+    ]
+
+    resources = ["*"]
+  }
+
+  # Reading configuration and the database credential. Scoped by path, so a
+  # workload role cannot read another workload's parameters or secrets.
+  statement {
+    sid    = "ReadOwnConfiguration"
+    effect = "Allow"
+
+    actions = [
+      "secretsmanager:GetSecretValue",
+      "ssm:GetParameter",
+      "ssm:GetParameters",
+      "ssm:GetParametersByPath",
+    ]
+
+    resources = [
+      "arn:aws:ssm:*:${local.account_id}:parameter/${var.project}/*",
+      "arn:aws:ssm:*::parameter/aws/service/ami-*",
+      "arn:aws:secretsmanager:*:${local.account_id}:secret:rds!*",
+    ]
+  }
+
+  # Named explicitly rather than left to the absence of an Allow. A boundary is
+  # read by whoever is deciding whether a workload role can be trusted, and an
+  # explicit Deny answers the question without them having to prove a negative
+  # about every statement above.
+  #
+  #   iam, organizations  no permission management, no account management
+  #   sts:AssumeRole      no lateral movement into another role
+  #   ssm:SendCommand     no code execution on another instance
+  #   ssm:StartSession    no shell on another instance
+  statement {
+    sid    = "NeverEscalateOrMoveLaterally"
     effect = "Deny"
 
     actions = [
       "iam:*",
       "organizations:*",
+      "ssm:SendCommand",
+      "ssm:StartAutomationExecution",
+      "ssm:StartSession",
       "sts:AssumeRole",
     ]
 
     resources = ["*"]
+  }
+
+  # The state file names every resource in the account. Nothing under this
+  # boundary is a Terraform runner, so nothing under it has any reason to read
+  # state, and S3 reads are granted per application bucket by the role's own
+  # policy rather than by this ceiling.
+  statement {
+    sid    = "NeverReadTerraformState"
+    effect = "Deny"
+
+    actions = ["s3:*"]
+
+    resources = [
+      aws_s3_bucket.state.arn,
+      "${aws_s3_bucket.state.arn}/*",
+    ]
   }
 }
 

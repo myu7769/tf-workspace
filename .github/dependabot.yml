@@ -1,0 +1,33 @@
+# A SHA pin is only safe if something updates it. Without this file the pinned
+# actions quietly rot and the repository ends up running a year-old Checkov
+# while looking as though it is pinned on purpose.
+
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    labels:
+      - dependencies
+
+  # One entry per root configuration: Dependabot does not walk the tree, and a
+  # provider constraint lives in each of them.
+  - package-ecosystem: terraform
+    directories:
+      - /bootstrap
+      - /envs/dev
+      - /envs/prod
+      - /modules/alb
+      - /modules/compute
+      - /modules/database
+      - /modules/network
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    labels:
+      - dependencies

@@ -40,9 +40,13 @@ jobs:
       # <reason>` comment next to the resource. There is no blanket skip list
       # in this workflow: a suppression has to be written where the decision
       # was made, where a reviewer reads it.
+      # Pinned to a commit SHA, not @master. A mutable ref means whatever that
+      # branch points at on the day the workflow runs executes inside a job
+      # that holds security-events: write. Dependabot's github-actions
+      # ecosystem updates the pin as a reviewable pull request.
       - name: Run Checkov
         id: checkov
-        uses: bridgecrewio/checkov-action@master
+        uses: bridgecrewio/checkov-action@99bb2caf247dfd9f03cf984373bc6043d4e32ebf # v12.1347.0
         with:
           directory: .
           framework: terraform
@@ -60,7 +64,7 @@ jobs:
       - name: Upload the SARIF report
         if: always()
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
         with:
           sarif_file: results.sarif
           category: checkov

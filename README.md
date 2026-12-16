@@ -216,8 +216,12 @@ instance. Two conditions close that path, and both are in
 - every role it creates must carry the `<project>-workload-boundary`
   permissions boundary, which it cannot remove or rewrite. A boundary is a
   ceiling, so an inline policy granting `"*"` still yields only what the
-  boundary allows — and the boundary explicitly denies `iam:*` and
-  `sts:AssumeRole`.
+  boundary allows. The ceiling is the SSM agent channel, the SSM API calls the
+  agent itself makes, telemetry, and configuration reads under the project's
+  own parameter path — and it explicitly denies `iam:*`, `sts:AssumeRole`,
+  `ssm:SendCommand`, `ssm:StartSession` and any read of the state bucket. The
+  denies matter: `ssm:*` in a ceiling would let one compromised instance run a
+  command on every other managed instance in the account.
 - `iam:AttachRolePolicy` is restricted by an `iam:PolicyARN` condition to the
   two AWS-managed policies this stack actually uses. Without it the role could
   attach `AdministratorAccess` to a role it had just created.
@@ -260,6 +264,12 @@ a resource that was deleted outright.
 ## Static scanning, and the suppressions
 
 Checkov runs over every module and environment and the job fails on a finding.
+Every third-party action in `.github/workflows/` is pinned to a commit SHA
+with the tag in a trailing comment, and Dependabot updates the pins as
+reviewable pull requests. A tag or a branch is a mutable ref: `@master` on a
+scanner action means whatever that branch points at on the day the workflow
+runs executes inside a job holding `security-events: write`.
+
 Suppressions are inline `checkov:skip=<id>: <reason>` comments next to the
 resource, not a skip list in the workflow — a suppression belongs where the
 decision was made, where a reviewer reads it. Most of them are one of three
