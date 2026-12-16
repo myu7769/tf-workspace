@@ -1,0 +1,25 @@
+# Copy to terraform.tfvars and edit. terraform.tfvars is gitignored.
+
+region      = "ap-northeast-2"
+project     = "tier3"
+environment = "prod"
+
+vpc_cidr              = "10.20.0.0/16"
+azs                   = ["ap-northeast-2a", "ap-northeast-2c"]
+public_subnet_cidrs   = ["10.20.0.0/24", "10.20.1.0/24"]
+private_subnet_cidrs  = ["10.20.10.0/24", "10.20.11.0/24"]
+database_subnet_cidrs = ["10.20.20.0/24", "10.20.21.0/24"]
+
+app_port          = 8080
+instance_type     = "t4g.small"
+db_instance_class = "db.t4g.small"
+
+min_size         = 2
+max_size         = 6
+desired_capacity = 2
+
+alb_ingress_cidr_blocks = ["0.0.0.0/0"]
+
+# Required before the first production apply. Without it the ALB serves plain
+# HTTP, which is not acceptable for production traffic.
+# certificate_arn = "arn:aws:acm:ap-northeast-2:123456789012:certificate/..."

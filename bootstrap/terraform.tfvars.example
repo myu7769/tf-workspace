@@ -1,0 +1,22 @@
+# Copy to terraform.tfvars and edit. terraform.tfvars is gitignored.
+
+region  = "ap-northeast-2"
+project = "tier3"
+
+# Leave both null to derive names that cannot collide with another account:
+#   <project>-tfstate-<account-id>-<region>
+#   <project>-tflock
+# state_bucket_name = "tier3-tfstate-123456789012-ap-northeast-2"
+# lock_table_name   = "tier3-tflock"
+
+# The only repository allowed to assume the CI roles. No wildcards.
+github_repository = "myu7769/tf-workspace"
+
+# Set to false if this account already has a GitHub OIDC provider: AWS allows
+# exactly one per URL, and a second apply would fail with EntityAlreadyExists.
+create_github_oidc_provider = true
+
+# Leave false until the apply workflow is gated by an environment protection
+# rule with a required reviewer.
+create_apply_role   = false
+apply_role_branches = ["main"]

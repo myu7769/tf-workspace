@@ -1,0 +1,80 @@
+# Static security scanning.
+#
+# A separate job from validate on purpose: a finding here is a judgement call
+# that a human reads, while a validate failure is always a defect. Keeping them
+# apart means a reviewer can see at a glance which kind of problem a red check
+# represents.
+
+name: security
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  schedule:
+    # Weekly, so that a rule added to Checkov after this code was merged still
+    # gets a chance to flag it.
+    - cron: "0 19 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+env:
+  # Pinned, so that CI and a laptop report the same findings and a new rule
+  # arrives as a deliberate version bump rather than as a red check on an
+  # unrelated pull request. Dependabot does not track this, so the weekly
+  # schedule above is what catches a stale pin.
+  CHECKOV_VERSION: "3.4.15"
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checkov:
+    name: checkov
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Checkov is installed from PyPI at a pinned version rather than run
+      # through a third-party action. The action's own tag is a mutable ref
+      # into someone else's repository, and it executes in a job that holds
+      # security-events: write. A pip install is one fewer party to trust, and
+      # it means `make scan` on a laptop runs exactly what CI runs.
+      - name: Install Checkov
+        run: pip install --disable-pip-version-check "checkov==${CHECKOV_VERSION}"
+
+      # Checkov reads the HCL directly, so it needs no credentials, no init and
+      # no state. It runs on a fork's pull request exactly as it runs on main.
+      #
+      # Findings that are deliberate carry an inline `checkov:skip=<id>:
+      # <reason>` comment next to the resource. There is no blanket skip list
+      # here: a suppression has to be written where the decision was made,
+      # where a reviewer reads it.
+      #
+      # The step fails on a finding. Soft-failing would make this a decorative
+      # check that nobody acts on.
+      - name: Run Checkov
+        run: |
+          checkov --directory . --framework terraform --quiet --compact \
+            --output cli --output sarif --output-file-path console,results.sarif
+
+      # SARIF upload needs GitHub Advanced Security on a private repository.
+      # continue-on-error keeps the scan result itself authoritative: the job
+      # has already passed or failed on the Checkov exit code above, and losing
+      # the code-scanning view does not change that.
+      - name: Upload the SARIF report
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
+        with:
+          sarif_file: results.sarif
+          category: checkov

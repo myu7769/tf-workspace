@@ -1,0 +1,154 @@
+# Scheduled drift detection.
+#
+# Infrastructure changes out from under Terraform: someone edits a security
+# group in the console during an incident, an AWS service default moves, a
+# resource is deleted by hand. Nothing in the pull request flow catches that,
+# because nothing in the pull request flow runs when there is no pull request.
+#
+# This job runs a plan against the deployed state once a day and fails if the
+# plan is not empty.
+
+name: drift
+
+on:
+  schedule:
+    # 18:00 UTC daily, which is 03:00 the next day in KST. Chosen so the result
+    # is waiting at the start of the working day rather than during it.
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+  issues: write
+
+env:
+  TF_VERSION: "1.13.0"
+  TF_IN_AUTOMATION: "true"
+  AWS_REGION: ap-northeast-2
+
+jobs:
+  drift:
+    name: drift (${{ matrix.root }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        root:
+          - envs/dev
+          - envs/prod
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check that the OIDC role is configured
+        run: |
+          if [ -z "${{ vars.AWS_PLAN_ROLE_ARN }}" ]; then
+            echo "::error::AWS_PLAN_ROLE_ARN repository variable is not set."
+            echo "Drift detection cannot run until bootstrap/ has been applied"
+            echo "in the target account and the repository variables are set."
+            exit 1
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          role-session-name: gha-drift-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform init
+        working-directory: ${{ matrix.root }}
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ matrix.root }}/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="dynamodb_table=${{ vars.TF_LOCK_TABLE }}" \
+            -backend-config="encrypt=true"
+
+      # -detailed-exitcode is the whole mechanism. Without it a plan that finds
+      # changes still exits 0 and the job passes while the infrastructure is
+      # wrong.
+      #
+      #   exit 0 - the real infrastructure matches the configuration. Pass.
+      #   exit 1 - the plan itself failed: credentials, network, bad HCL. Fail,
+      #            but this is a broken job, not drift.
+      #   exit 2 - the plan is not empty. Since main is the deployed revision
+      #            and nothing in the repository changed, a non-empty plan can
+      #            only mean the live infrastructure no longer matches. This is
+      #            real drift, and it is a failure.
+      #
+      # -refresh-only is deliberately not used: it would report changed
+      # attributes but not a resource that was deleted outright.
+      - name: terraform plan -detailed-exitcode
+        id: plan
+        working-directory: ${{ matrix.root }}
+        run: |
+          set +e
+          terraform plan -input=false -no-color -lock-timeout=5m \
+            -detailed-exitcode > plan.txt 2>&1
+          code=$?
+          set -e
+          echo "exitcode=${code}" >> "$GITHUB_OUTPUT"
+          tail -c 60000 plan.txt
+
+          case "${code}" in
+            0) echo "No drift." ;;
+            1) echo "::error::terraform plan failed. This is a broken job, not drift." ;;
+            2) echo "::error::Drift detected in ${{ matrix.root }}. The live infrastructure no longer matches the configuration." ;;
+          esac
+          exit "${code}"
+
+      - name: Open or update a drift issue
+        # Runs only for exit code 2, and not when the plan itself broke.
+        if: failure() && steps.plan.outputs.exitcode == '2'
+        continue-on-error: true
+        uses: actions/github-script@v8
+        env:
+          ROOT: ${{ matrix.root }}
+        with:
+          script: |
+            const root = process.env.ROOT;
+            const title = `Drift detected in ${root}`;
+            const marker = `<!-- drift:${root} -->`;
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+
+            // The plan body is deliberately not pasted here. An issue on a
+            // public repository is world-readable, and a plan names subnet
+            // CIDRs, security group IDs, ARNs and the account ID. The job log
+            // has the full output and is access-controlled.
+            const body = [
+              marker,
+              `\`terraform plan -detailed-exitcode\` returned 2 for \`${root}\`.`,
+              'Exit code 2 means the plan is not empty: the deployed',
+              'infrastructure no longer matches the configuration on `main`.',
+              '',
+              `Full plan: ${run}`,
+              '',
+              'Next step: read the plan in the job log. Either the console change',
+              'was correct and belongs in this repository, or it was not and the',
+              'next apply reverts it.',
+            ].join('\n');
+
+            const { owner, repo } = context.repo;
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', labels: 'drift',
+            });
+            const mine = open.find((i) => i.body && i.body.includes(marker));
+
+            if (mine) {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: mine.number,
+                body: `Still drifting as of run ${context.runId}.`,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner, repo, title, body, labels: ['drift'],
+              });
+            }

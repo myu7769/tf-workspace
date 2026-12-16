@@ -1,0 +1,13 @@
+# Copy to backend.hcl and fill in from `terraform output` in bootstrap/.
+#   cd bootstrap && terraform output state_bucket_name
+bucket = "REPLACE-ME-tfstate-<account-id>-ap-northeast-2"
+key    = "envs/dev/terraform.tfstate"
+region = "ap-northeast-2"
+
+# State locking. The DynamoDB table is created by bootstrap/.
+dynamodb_table = "REPLACE-ME-tflock"
+
+# Encrypt the state object at rest in S3. The bucket also enforces this, but
+# the client-side flag means a misconfigured bucket cannot silently accept a
+# plaintext object.
+encrypt = true

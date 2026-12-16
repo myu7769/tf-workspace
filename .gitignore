@@ -20,3 +20,18 @@ crash.*.log
 
 # OS
 .DS_Store
+
+# Backend configuration names a real bucket and lock table in a real account
+backend.hcl
+
+# Saved plans describe every resource in the account
+tfplan
+*.tfplan
+tfplan.json
+plan.txt
+
+# Checkov output
+results.sarif
+
+# tflint plugin cache
+.tflint.d/

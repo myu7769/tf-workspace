@@ -1,0 +1,224 @@
+# Pull request plan.
+#
+# Authentication is OIDC only. There is no AWS_ACCESS_KEY_ID anywhere in this
+# repository: the job exchanges a GitHub-issued OIDC token for a one-hour role
+# session, and the role it assumes is read-only.
+#
+# This job fails until the account owner sets the AWS_PLAN_ROLE_ARN,
+# TF_STATE_BUCKET and TF_LOCK_TABLE repository variables from the bootstrap
+# outputs. That is expected on a repository whose target account does not exist
+# yet, and it is why the validate workflow is kept credential-free.
+
+name: plan
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  # Required to request the OIDC token. This is the whole reason no static
+  # credentials are needed.
+  id-token: write
+  # Required to post the plan summary as a comment.
+  pull-requests: write
+  contents: read
+
+env:
+  TF_VERSION: "1.13.0"
+  TF_IN_AUTOMATION: "true"
+  AWS_REGION: ap-northeast-2
+
+concurrency:
+  group: plan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: terraform plan (${{ matrix.root }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        root:
+          - envs/dev
+          - envs/prod
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check that the OIDC role is configured
+        run: |
+          if [ -z "${{ vars.AWS_PLAN_ROLE_ARN }}" ]; then
+            echo "::error::AWS_PLAN_ROLE_ARN repository variable is not set."
+            echo "Run bootstrap/ in the target account, then set"
+            echo "AWS_PLAN_ROLE_ARN, TF_STATE_BUCKET and TF_LOCK_TABLE under"
+            echo "Settings > Secrets and variables > Actions > Variables."
+            echo "See the README section 'What still blocks a first apply'."
+            exit 1
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          role-session-name: gha-plan-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      # Partial backend configuration: the bucket and table names live in
+      # repository variables, not in the committed backend.tf, because a bucket
+      # name has to be globally unique and therefore account-specific.
+      - name: terraform init
+        working-directory: ${{ matrix.root }}
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ matrix.root }}/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="dynamodb_table=${{ vars.TF_LOCK_TABLE }}" \
+            -backend-config="encrypt=true"
+
+      # -detailed-exitcode returns:
+      #   0 - no changes
+      #   1 - error
+      #   2 - changes present
+      # On a pull request, 2 is the normal and expected answer, so the exit
+      # code is captured rather than allowed to fail the step. Only 1 is a
+      # real failure here. The drift workflow treats 2 as a failure instead,
+      # because there nothing should have changed.
+      - name: terraform plan
+        id: plan
+        working-directory: ${{ matrix.root }}
+        run: |
+          set +e
+          terraform plan -input=false -no-color -lock-timeout=5m \
+            -detailed-exitcode -out=tfplan > plan.txt 2>&1
+          code=$?
+          set -e
+          echo "exitcode=${code}" >> "$GITHUB_OUTPUT"
+          tail -c 60000 plan.txt
+          if [ "${code}" -eq 1 ]; then
+            echo "::error::terraform plan failed"
+            exit 1
+          fi
+
+      - name: Summarise the plan
+        id: summary
+        working-directory: ${{ matrix.root }}
+        run: |
+          # The machine-readable form is what the counts come from; parsing the
+          # human output would break the first time the wording changes.
+          terraform show -json tfplan > tfplan.json
+          add=$(jq '[.resource_changes[]? | select(.change.actions == ["create"])] | length' tfplan.json)
+          chg=$(jq '[.resource_changes[]? | select(.change.actions == ["update"])] | length' tfplan.json)
+          del=$(jq '[.resource_changes[]? | select(.change.actions | index("delete"))] | length' tfplan.json)
+          {
+            echo "add=${add}"
+            echo "change=${chg}"
+            echo "destroy=${del}"
+          } >> "$GITHUB_OUTPUT"
+
+          # Resource addresses and the action on each, with no attribute
+          # values. This is what gets posted publicly; the full plan, which
+          # names CIDRs, ARNs and the account ID, stays in the job log.
+          jq -r '.resource_changes[]?
+                 | select(.change.actions != ["no-op"])
+                 | "\(.change.actions | join("+"))  \(.address)"' \
+            tfplan.json | sort > changes.txt
+          {
+            echo "### Plan for \`${{ matrix.root }}\`"
+            echo
+            echo "add ${add} · change ${chg} · destroy ${del}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment the plan on the pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v8
+        env:
+          ROOT: ${{ matrix.root }}
+          EXITCODE: ${{ steps.plan.outputs.exitcode }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ADD: ${{ steps.summary.outputs.add }}
+          CHANGE: ${{ steps.summary.outputs.change }}
+          DESTROY: ${{ steps.summary.outputs.destroy }}
+        with:
+          script: |
+            const fs = require('fs');
+            const root = process.env.ROOT;
+            const marker = `<!-- terraform-plan:${root} -->`;
+
+            // The summary is resource addresses and actions only. The full
+            // plan body stays in the job log: a pull request comment on a
+            // public repository is world-readable, and a plan names subnet
+            // CIDRs, security group IDs, ARNs and the account ID.
+            let changes = '';
+            try {
+              changes = fs.readFileSync(`${root}/changes.txt`, 'utf8').trim();
+            } catch {
+              changes = '';
+            }
+            const limit = 50000;
+            let truncated = false;
+            if (changes.length > limit) {
+              changes = changes.slice(0, limit);
+              truncated = true;
+            }
+
+            const verdict = process.env.EXITCODE === '0'
+              ? 'No changes. Infrastructure matches the configuration.'
+              : `add ${process.env.ADD} · change ${process.env.CHANGE} · destroy ${process.env.DESTROY}`;
+
+            const comment = [
+              marker,
+              `### Terraform plan — \`${root}\``,
+              '',
+              verdict,
+              '',
+              `[Full plan in the job log](${process.env.RUN_URL})`,
+            ];
+
+            if (changes) {
+              comment.push(
+                '',
+                '<details><summary>Resources affected</summary>',
+                '',
+                '```',
+                changes,
+                truncated ? '… truncated, see the job log' : '',
+                '```',
+                '',
+                '</details>',
+              );
+            }
+
+            const body = comment.join('\n');
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+
+            const existing = await github.paginate(
+              github.rest.issues.listComments,
+              { owner, repo, issue_number },
+            );
+            const mine = existing.find((c) => c.body && c.body.includes(marker));
+
+            if (mine) {
+              await github.rest.issues.updateComment({
+                owner, repo, comment_id: mine.id, body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number, body,
+              });
+            }
+
+      # The plan file describes every resource in the account and is not an
+      # artifact to leave lying around on a public repository.
+      - name: Remove the plan file
+        if: always()
+        working-directory: ${{ matrix.root }}
+        run: rm -f tfplan tfplan.json plan.txt changes.txt
